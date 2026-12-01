@@ -2,7 +2,7 @@
 """CosyVoice3 worker: synthesizes blocks on CPU for make_podcast.py.
 
 Protocol (stdin, one JSON object per line):
-    {"spk": "A"|"C", "text": "...", "emotion": "alegre"|"solemne"|null, "out": "/abs/path.wav"}
+    {"spk": "A"|"B", "text": "...", "emotion": "alegre"|"solemne"|null, "out": "/abs/path.wav"}   (a legacy "C" is treated as B)
 Progress (stdout, one JSON per line):
     {"ready": true, "sr": 24000}
     {"ok": <path>}
@@ -10,12 +10,12 @@ Progress (stdout, one JSON per line):
 
 ALL blocks go through inference_instruct2 (2026-10-19 user decision):
 both voice references clone reliably via instruct2, while zero-shot
-collapsed on the 8 s female reference. Emotion = a SHORT ENGLISH
+collapsed on short (8 s) reference clips in the past. Emotion = a SHORT ENGLISH
 instruction; untagged blocks get a neutral default phrase.
 Short (1-2 word) English instructions are required: long or Spanish
 instructions bleed into the audio (the Qwen LLM reads them out loud).
 
-The reference clips live next to the CosyVoice code dir (refA.wav, refC.wav)
+The reference clips live next to the CosyVoice code dir (refA.wav, refB.wav)
 and are resampled to the model rate (24 kHz) before each synthesis call.
 
 Run with the cosyvoice venv:  ~/.hermes/venvs/cosyvoice/bin/python
@@ -104,6 +104,8 @@ def ref_wav(spk):
     """Reference clip resampled to the model rate (CosyVoice reads the file
     itself; a resampled tensor without sample-rate metadata is rejected)."""
     global _SAMPLE_RATE
+    if spk == "C":  # legacy alias of B
+        spk = "B"
     p = os.path.join(REF_DIR, "ref%s.wav" % spk)
     if not os.path.exists(p):
         raise SystemExit("missing reference clip: %s" % p)
@@ -122,8 +124,8 @@ def main():
     emit({"ready": True, "sr": cv.sample_rate})
 
     # Warmup once: first synthesis after load is slower (kernel/caches).
-    # Uses instruct2 (not zero-shot) so it stays reliable with the F2 female
-    # reference, which collapses under zero-shot on this model.
+    # Uses instruct2 (not zero-shot) for reliability with short (8 s)
+    # reference clips — the F2 female reference collapsed under zero-shot.
     try:
         for _ in cv.inference_instruct2(tts_text="Carga inicial.",
                                         instruct_text="You are a helpful assistant. %s<|endofprompt|>" % "Speak in a natural and relaxed tone.",
@@ -144,8 +146,8 @@ def main():
             ref = ref_wav(spk)
             instr = resolve_instruct(emo)
             # User decision (2026-10-19): BOTH voices always go through
-            # inference_instruct2 (see gpu_worker.py); the 8 s female
-            # reference makes zero-shot collapse to ~0.1 s clips.
+            # inference_instruct2 (see gpu_worker.py); short (8 s) reference
+            # clips make zero-shot collapse to ~0.1 s clips.
             if instr is None:
                 instr = "Speak in a natural and relaxed tone."
             gen = cv.inference_instruct2(tts_text=text,

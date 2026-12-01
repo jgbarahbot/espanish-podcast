@@ -2,7 +2,7 @@
 """Qwen3-TTS worker for make_podcast.py / qwen3_podcast.py (GPU container or CPU).
 
 Protocol (stdin, one JSON object per line) — SAME shape as cosyvoice_worker:
-    {"spk": "A"|"C", "text": "...", "emotion": null|<Spanish tone>, "out": "/abs/path.wav"}
+    {"spk": "A"|"B", "text": "...", "emotion": null|<Spanish tone>, "out": "/abs/path.wav"}   (a legacy "C" is treated as B)
 Progress (stdout, one JSON per line):
     {"ready": true, "sr": 24000}
     {"ok": <path>}
@@ -13,20 +13,21 @@ TWO MODES (env QWEN3_MODE):
   clone   (default) — Qwen3-TTS-12Hz-1.7B-Base, voice-clone, NO per-block
           emotion (the Base model has no instruction channel; emotion tags
           are ignored, the two voices are simply cloned from refA.wav /
-          refC.wav). ICL mode: each voice builds ONE reusable
+          refB.wav). ICL mode: each voice builds ONE reusable
           voice_clone_prompt from (ref clip + transcript) and reuses it for
           every block of that speaker ("clone once, reuse").
 
   design  — Qwen3-TTS-12Hz-1.7B-VoiceDesign, 100% synthetic (NO cloning, no
           ref clips): each voice is described in English (Madrid narrator,
-          male A / female C, Castilian accent) and per-block emotion is
+          two different male narrators A / B, Castilian accent); per-block
+          emotion is
           appended to the description in English. This is the "voice by
           description" method.
 
 Config via env (all have defaults):
     QWEN3_MODEL    model dir (default /model)   [the checkpoint to load]
     QWEN3_MODE     "clone" (default) or "design"
-    QWEN3_REFS     refs dir (default /refs)     [clone only: refA/refC .wav + .txt]
+    QWEN3_REFS     refs dir (default /refs)     [clone only: refA/refB .wav + .txt]
     QWEN3_DEVICE   "cuda:0" (default) or "cpu" / "" (cpu smoke test)
     QWEN3_DTYPE    "bf16" (default) or "fp32" (cpu smoke test)
     QWEN3_XVEC     "0" (default, ICL) or "1" (speaker-embedding-only clone)
@@ -67,7 +68,7 @@ _DTYPE = (torch.bfloat16 if os.environ.get("QWEN3_DTYPE", "bf16") == "bf16"
 _ATTN = "eager" if _device == "cpu" else "sdpa"
 
 # --- design mode: voice-by-description (100% synthetic, Madrid accent) ----
-# The validated iter-4 prompts: same two narrators (male A / female C),
+# The validated iter-4 prompts: two different male narrators (A / B),
 # Castilian accent, natural balanced pace. Emotion is appended in English
 # (the instruct channel is English) so the same base voice varies tone.
 PROMPT_A = (
@@ -77,14 +78,15 @@ PROMPT_A = (
     "European Spanish ceceo/distinción, and a natural, balanced "
     "speaking pace suited for an audiobook."
 )
-PROMPT_C = (
-    "A professional middle-aged female narrator from Madrid, Spain, "
-    "speaking with a distinct Castilian Spanish accent. Her voice has "
+PROMPT_B = (
+    "A professional warm male narrator from Madrid, Spain, clearly "
+    "distinct in timbre and register from the first speaker, speaking "
+    "with a distinct Castilian Spanish accent. His voice has "
     "a clear, crisp northern-central Spain pronunciation, standard "
     "European Spanish ceceo/distinción, and a natural, balanced "
     "speaking pace suited for an audiobook."
 )
-BASES = {"A": PROMPT_A, "C": PROMPT_C}
+BASES = {"A": PROMPT_A, "B": PROMPT_B}
 
 # Spanish emotion tag (script) -> short English phrase appended to the
 # description. Unknown/absent tag -> neutral (base description only).
@@ -160,13 +162,13 @@ def main():
         # Build the two reusable voice-clone prompts (encodes each ref clip
         # through the speech tokenizer + speaker encoder — done ONCE).
         prompt_A = build_prompt(model, "A")
-        prompt_C = build_prompt(model, "C")
-        prompts = {"A": prompt_A, "C": prompt_C}
-        emit({"prompts": True, "A": len(prompt_A), "C": len(prompt_C)})
+        prompt_B = build_prompt(model, "B")
+        prompts = {"A": prompt_A, "B": prompt_B}
+        emit({"prompts": True, "A": len(prompt_A), "B": len(prompt_B)})
 
         # Warmup: one short block per voice so first-real-block is fast.
         try:
-            for spk in ("A", "C"):
+            for spk in ("A", "B"):
                 model.generate_voice_clone(text="Carga inicial.",
                                            language=LANG,
                                            voice_clone_prompt=prompts[spk])
@@ -180,7 +182,7 @@ def main():
                 continue
             try:
                 job = json.loads(line)
-                spk = job["spk"]
+                spk = "B" if job["spk"] == "C" else job["spk"]  # legacy alias
                 text = job["text"]
                 out = job["out"]
                 # emotion tag is intentionally IGNORED in clone mode: the
@@ -201,7 +203,7 @@ def main():
         # No prompts to pre-build (the voice is the English description).
         # Warmup: one short block per voice to prime the code path.
         try:
-            for spk in ("A", "C"):
+            for spk in ("A", "B"):
                 model.generate_voice_design(text="Carga inicial.",
                                             language="Spanish",
                                             instruct=BASES[spk],
@@ -217,7 +219,7 @@ def main():
                 continue
             try:
                 job = json.loads(line)
-                spk = job["spk"]
+                spk = "B" if job["spk"] == "C" else job["spk"]  # legacy alias
                 text = job["text"]
                 out = job["out"]
                 emo = (job.get("emotion") or "").strip().lower()

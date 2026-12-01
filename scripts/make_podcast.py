@@ -11,11 +11,11 @@ script format and pitfalls.
 Script format: paragraphs prefixed with the speaker letter on the same line:
 
     A: Bienvenidos...
-    C: Empecemos por la portada...
+    B: Empecemos por la portada...
 
-A and C are cloned from reference clips (refA.wav / refC.wav, 5-10 s each,
-generated from the Piper voices when absent). Blocks without a marker
-default to A.
+A and B are cloned from reference clips (refA.wav / refB.wav, 5-10 s each,
+generated from the Piper voices when absent; a legacy "C:" marker means B).
+Blocks without a marker default to A.
 
 EMOTION: tag a block with one of the supported tones right after the
 speaker marker (or on its own line in the block):
@@ -56,10 +56,10 @@ HOME = os.path.expanduser("~")
 PIPER = os.path.join(HOME, ".hermes", "hermes-agent", "venv", "bin", "piper")
 VOICE_DIR = os.path.join(HOME, ".hermes", "cache", "piper-voices")
 VOICE_A = os.path.join(VOICE_DIR, "es_ES-davefx-medium.onnx")   # davefx
-VOICE_C = os.path.join(VOICE_DIR, "es_MX-claude-high.onnx")     # Claude
+VOICE_B = os.path.join(VOICE_DIR, "es_MX-claude-high.onnx")     # Claude
 FFMPEG = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
 GAP_S = 0.38  # pause between blocks
-SPEAKERS = ("A", "C")
+SPEAKERS = ("A", "B")
 PRON_DICT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "pron_dict.json")
 
@@ -103,7 +103,7 @@ QW_SR = 24000
 # Piper reference clip (seconds) used to seed the CosyVoice clone refs.
 REF_SEED_TEXTS = {
     "A": "Bienvenidos a iaahoy, el diario de la inteligencia artificial. Hoy repasamos las noticias del mundo de los modelos de lenguaje.",
-    "C": "Empecemos por la portada. Repasemos las noticias de hoy sobre los modelos de lenguaje abiertos y su avance.",
+    "B": "Empecemos por la portada. Repasemos las noticias de hoy sobre los modelos de lenguaje abiertos y su avance.",
 }
 REF_TARGET_S = 6.5
 
@@ -241,7 +241,7 @@ EMOTIONS = ("alegre", "animado", "solemne", "serio", "calmo",
 def parse_blocks(path):
     """Split the script into (voice, emotion, text) blocks.
 
-    Voice is 'A' or 'C' (default 'A'); emotion is one of EMOTIONS given as
+    Voice is 'A' or 'B' (a legacy 'C' means B; default 'A'); emotion is one of EMOTIONS given as
     a [tag] right after the speaker marker or anywhere in the block (first
     tag wins and is removed from the text)."""
     with open(path, encoding="utf-8") as f:
@@ -252,14 +252,15 @@ def parse_blocks(path):
         if not lines:
             continue
         voice, text = "A", ""
-        # Speaker marker: "A" / "C" followed by an OPTIONAL [emotion] tag and
-        # the colon (e.g. "A [alegre]: ..." or "C: ..."). The old pattern
-        # ^([AC])\s*: missed the tagged form, leaving the "A [alegre]:" residue
-        # in the spoken text and defaulting to voice A.
-        m = re.match(r"^([AC])\s*(?:\[([^\[\]:]+?)\])?\s*:(.*)",
+        # Speaker marker: "A" / "B" followed by an OPTIONAL [emotion] tag and
+        # the colon (e.g. "A [alegre]: ..." or "B: ..."); "C" is a legacy
+        # alias of B (normalized below). The old pattern ^([AC])\s*: missed
+        # the tagged form, leaving the "A [alegre]:" residue in the spoken
+        # text and defaulting to voice A.
+        m = re.match(r"^([ABC])\s*(?:\[([^\[\]:]+?)\])?\s*:(.*)",
                      lines[0])
         if m:
-            voice = m.group(1)
+            voice = "B" if m.group(1) == "C" else m.group(1)
             lines = [m.group(3).strip()] + lines[1:]
         text = " ".join(ln for ln in lines if ln).strip()
         if not text:
@@ -307,10 +308,10 @@ def synth_piper(out_dir, voice_onnx, idx, text):
     return norm
 
 
-def ensure_ref_clips(ref_dir, voice_a, voice_c):
-    """Seed refA.wav / refC.wav (5-10 s) from the Piper voices when absent."""
+def ensure_ref_clips(ref_dir, voice_a, voice_b):
+    """Seed refA.wav / refB.wav (5-10 s) from the Piper voices when absent."""
     os.makedirs(ref_dir, exist_ok=True)
-    for spk, onnx in (("A", voice_a), ("C", voice_c)):
+    for spk, onnx in (("A", voice_a), ("B", voice_b)):
         ref = os.path.join(ref_dir, "ref%s.wav" % spk)
         if os.path.exists(ref):
             return ref
@@ -393,7 +394,7 @@ class QwenWorker:
 
     Same protocol as CosyWorker, same 24 kHz mono output. The model has NO
     instruction channel (Base variant), so the emotion field is ignored —
-    the worker simply clones each voice from refA.wav / refC.wav (ICL mode:
+    the worker simply clones each voice from refA.wav / refB.wav (ICL mode:
     ref clip + its transcript). The worker builds both voice-clone prompts
     once after load and reuses them for every block of that speaker.
 
@@ -454,7 +455,7 @@ class QwenSynWorker(QwenWorker):
     Same JSON protocol and 24 kHz output as QwenWorker, but it loads the
     VoiceDesign checkpoint and synthesizes with ``generate_voice_design``
     (voice-by-description, no cloning): the two narrators are described in
-    English (Madrid, male A / female C) and a per-block Spanish emotion tag
+    English (Madrid, two different male narrators A / B) and a per-block Spanish emotion tag
     is appended to the description in English. No ref clips are needed —
     ``QWEN3_MODE=design`` tells the worker to skip them, so we pass the
     model dir only.
@@ -538,12 +539,13 @@ def main():
                     choices=("qwen", "qwen-syn", "cosy", "piper"),
                     default="qwen",
                     help="TTS method: qwen=Qwen3-TTS voice-clone (DEFAULT, "
-                         "clones refA/refC, no emotion); qwen-syn=Qwen3-TTS "
+                         "clones refA/refB, no emotion); qwen-syn=Qwen3-TTS "
                          "synthetic (described voices, emotion); "
                          "cosy=cosyvoice3 (clones, emotion instruct); "
                          "piper=local piper (fast, no emotion)")
     ap.add_argument("--voice-a", default=VOICE_A, help="davefx voice model (piper/seed)")
-    ap.add_argument("--voice-c", default=VOICE_C, help="Claude voice model (piper/seed)")
+    ap.add_argument("--voice-b", "--voice-c", dest="voice_b", default=VOICE_B,
+                    help="second-speaker voice model (B; --voice-c is a legacy alias) (piper/seed)")
     ap.add_argument("--only", nargs=2, type=int, metavar=("START", "END"),
                     help="synth only blocks START..END (1-based) into the build dir, "
                          "no assembly. Lets long podcasts run in chunks that fit a "
@@ -600,7 +602,7 @@ def main():
             print("ERROR: cosyvoice unavailable (python: %s, worker: %s); "
                   "retry with --engine piper" % (CV_PY, CV_WORKER))
             sys.exit(1)
-        ensure_ref_clips(CV_REF_DIR, args.voice_a, args.voice_c)
+        ensure_ref_clips(CV_REF_DIR, args.voice_a, args.voice_b)
         worker = CosyWorker(CV_PY, CV_WORKER, CV_REF_DIR)
         sr = worker.sr
         print("cosyvoice ready (sr=%d)" % sr)
@@ -620,8 +622,8 @@ def main():
             assemble(wavs, GAP_S, sr, args.out)
             shutil.rmtree(tmp, ignore_errors=True)
             size = os.path.getsize(args.out)
-            print("OK podcast %s (%d bytes, %d blocks, %d A / %d C, %d emotion, %s, %.0fs)"
-                  % (args.out, size, n, counts["A"], counts["C"],
+            print("OK podcast %s (%d bytes, %d blocks, %d A / %d B, %d emotion, %s, %.0fs)"
+                  % (args.out, size, n, counts["A"], counts["B"],
                      n_emo, args.engine, time.time() - t0))
         else:
             print("chunk done: blocks %d-%d synthesized into %s (%.0fs)"
@@ -669,8 +671,8 @@ def main():
             assemble(wavs, GAP_S, sr, args.out)
             shutil.rmtree(tmp, ignore_errors=True)
             size = os.path.getsize(args.out)
-            print("OK podcast %s (%d bytes, %d blocks, %d A / %d C, %d emotion, %s, %.0fs)"
-                  % (args.out, size, n, counts["A"], counts["C"],
+            print("OK podcast %s (%d bytes, %d blocks, %d A / %d B, %d emotion, %s, %.0fs)"
+                  % (args.out, size, n, counts["A"], counts["B"],
                      n_emo, args.engine, time.time() - t0))
         else:
             print("chunk done: blocks %d-%d synthesized into %s (%.0fs)"
@@ -714,8 +716,8 @@ def main():
             assemble(wavs, GAP_S, sr, args.out)
             shutil.rmtree(tmp, ignore_errors=True)
             size = os.path.getsize(args.out)
-            print("OK podcast %s (%d bytes, %d blocks, %d A / %d C, %d emotion, %s, %.0fs)"
-                  % (args.out, size, n, counts["A"], counts["C"],
+            print("OK podcast %s (%d bytes, %d blocks, %d A / %d B, %d emotion, %s, %.0fs)"
+                  % (args.out, size, n, counts["A"], counts["B"],
                      n_emo, args.engine, time.time() - t0))
         else:
             print("chunk done: blocks %d-%d synthesized into %s (%.0fs)"

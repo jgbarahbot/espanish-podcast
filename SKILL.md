@@ -1,6 +1,6 @@
 ---
 name: espanish-podcast
-version: 2.10.0
+version: 2.11.0
 description: "Use when synthesizing a Spanish podcast MP3 from a script."
 author: Jesus Gonzalez-Barahona
 license: MIT
@@ -40,7 +40,7 @@ the SAME line as the text:
 ```text
 A: Bienvenidos al programa. Hoy repasamos las novedades de la semana.
 
-C: Empecemos por la primera noticia, que llega de la comunidad.
+B: Empecemos por la primera noticia, que llega de la comunidad.
 
 A: Seguimos con lo segundo...
 ```
@@ -157,17 +157,17 @@ A [solemne]: Esto ha sido IA Abierta Hoy.
 - **`instruct2` clones only the TIMBRE** of the reference (not its full
   voice), so emotional blocks sound a bit less like the neutral voice —
   known, accepted.
-- Voices A/C are **cloned from reference clips**
-  `~/.hermes/cache/cosyvoice/refA.wav` / `refC.wav` (24 kHz). Current refs
-  (re-pointed twice on 2026-10-19): A = the user's own voice (12 s,
-  `ref_user.wav`), C = the female reference (8 s voice message, saved as
-  `ref_F2.wav`; the earlier 6.85 s `ref_F.wav` was NOT the voice the user
-  meant — backups: `refC.wav.piper-claude.bak`, `refC.wav.ref-F.bak`).
-  NEVER point refA/refC at any other clip — the 2026-10-19 bug was exactly
+- Voices A/B are **cloned from reference clips**
+  `~/.hermes/cache/cosyvoice/refA.wav` / `refB.wav` (24 kHz). Current refs:
+  A = the user's own voice (12 s, `ref_user.wav`), B = a male reference
+  (8.3 s voice message, the 2026-12-01 upload — it replaced C, the female
+  reference `ref_F2.wav`, re-pointed twice on 2026-10-19; backups:
+  `refC.wav.piper-claude.bak`, `refC.wav.ref-F.bak`).
+  NEVER point refA/refB at any other clip — the 2026-10-19 bug was exactly
   this (they were stale Piper clones: `refA.wav.piper-davefx.bak`).
   `--voice-a`
-  / `--voice-c` (Piper paths) are still accepted as the source for
-  regenerating the reference clips.
+  / `--voice-b` (`--voice-c` kept as a legacy alias; Piper paths) are still
+  accepted as the source for regenerating the reference clips.
 - **Reference loudness must be equalized (2026-10-20):** a reference clip's
   integrated loudness leaks into the output — a quieter ref makes that
   voice's blocks quieter. On 2026-10-20 A's ref (the user's own voice, a
@@ -184,6 +184,8 @@ A [solemne]: Esto ha sido IA Abierta Hoy.
   (gap 4.4 dB, within the normal male/female pitch-energy range). Backups:
   `refA.wav.bak-predyn` / `refC.wav.bak-predyn`; the untouched source clips
   are `ref_user.wav` / `ref_F2.wav`.
+  (2026-12-01: the new refB male clip was loudness-equalized to the same
+  −20 LUFS target — measured I=−20.6 LUFS after 2-pass `linear=true`.)
 - **CPU cost:** `OMP_NUM_THREADS=4` MANDATORY (the worker sets it itself,
   before importing torch — libgomp reads it at import time; a later
   `torch.set_num_threads` is too late). ~70-107 s per block on i7-12700H
@@ -195,7 +197,7 @@ A [solemne]: Esto ha sido IA Abierta Hoy.
 
 The default engine (2026-10-24): **Qwen3-TTS-12Hz-1.7B-Base** (7.2 GB,
 self-contained — the 12 Hz speech tokenizer ships inside the model dir).
-It clones both voices A/C from the same reference clips (ICL mode: ref
+It clones both voices A/B from the same reference clips (ICL mode: ref
 clip + its transcript) but **has NO per-block emotion** — the Base model
 has no instruction channel, so every `[emotion]` tag in the script is
 silently dropped. This is the engine to use when you want the two real
@@ -210,9 +212,9 @@ is appended to the description in English. Output is 24 kHz mono.
 
 | Engine | Model | Refs? | Emotion? | Use case |
 |---|---|---|---|---|
-| `qwen` (default) | Base 7.2 GB | refA/refC wav+txt | No (ignored) | Two real cloned voices, neutral |
+| `qwen` (default) | Base 7.2 GB | refA/refB wav+txt | No (ignored) | Two real cloned voices, neutral |
 | `qwen-syn` | VoiceDesign 4.3 GB | None | Yes (via description) | Described voices, per-block emotion |
-| `cosy` | CosyVoice3 0.5B | refA/refC wav | Yes (instruct2) | Two cloned voices, emotion |
+| `cosy` | CosyVoice3 0.5B | refA/refB wav | Yes (instruct2) | Two cloned voices, emotion |
 | `piper` | Piper .onnx | .onnx voice files | No | Fast CPU fallback |
 
 Both Qwen3 engines output **24 kHz mono**, identical to CosyVoice, so the
@@ -278,15 +280,15 @@ this path, though `spanish_digits()` (numbers in Spanish) still applies.
 into both the container and the host CPU path. It is **mode-aware** via the
 `QWEN3_MODE` env var:
 - `QWEN3_MODE=clone` (default): ICL voice-clone. Config env: `QWEN3_MODEL`
-  (model dir, default `/model`), `QWEN3_REFS` (refA/refC `.wav` + `.txt`),
+  (model dir, default `/model`), `QWEN3_REFS` (refA/refB `.wav` + `.txt`),
   `QWEN3_DEVICE` (`cpu` / `cuda:0`), `QWEN3_DTYPE` (CPU: `fp32`, GPU:
   `bf16`), `QWEN3_XVEC` (0=ICL, 1=embedding-only), `QWEN3_LANG` (default
   "Spanish"). Emotion is ignored (no instruction channel).
 - `QWEN3_MODE=design`: VoiceDesign synthetic. Config env: `QWEN3_MODEL`
   (the VoiceDesign checkpoint dir), `QWEN3_DEVICE`, `QWEN3_DTYPE`.
-  No refs. Each voice is described in English (PROMPT_A male Madrid /
-  PROMPT_C female Madrid); per-block emotion is mapped from a Spanish tag
-  to a short English phrase and appended to the description.
+  No refs. Each voice is described in English (PROMPT_A and PROMPT_B, two
+  different male Madrid narrators); per-block emotion is mapped from a
+  Spanish tag to a short English phrase and appended to the description.
   `QWEN3_DO_SAMPLE=0` (default, deterministic) or `1`.
 
 Attention is SDPA on GPU / eager on CPU — the 12 Hz tokenizer does NOT
@@ -317,7 +319,8 @@ not help (it's the model weights). Two working routes:
    # --engine qwen-syn : Qwen3-TTS 1.7B-VoiceDesign synthetic (CPU, emotion via description)
    # --engine cosy     : CosyVoice3 0.5B voice-clone + emotion instruct
    # --engine piper    : old Piper-only path (no emotion, seconds, fallback)
-   # --voice-a/--voice-c       : Piper .onnx paths (cosy: clip source; piper: voices)
+   # --voice-a/--voice-b       : Piper .onnx paths (cosy: clip source; piper: voices)
+   #                           (  --voice-c is a legacy alias of --voice-b)
    # --ref-dir/--cosy-home     : override clip dir / CosyVoice install
    # --only START END --assemble --clean : chunked synthesis helpers
    ```
@@ -325,7 +328,7 @@ not help (it's the model weights). Two working routes:
    (Verified 2026-09-29: same 17-block script → 137 in a worker, clean run
    in a MemoryMax=8G unit.)
 
-Success output: `OK podcast <out> (<bytes> bytes, <N> blocks, <nA> A / <nC> C, <nEmo> emotion, <engine>, <secs>s)`.
+Success output: `OK podcast <out> (<bytes> bytes, <N> blocks, <nA> A / <nB> B, <nEmo> emotion, <engine>, <secs>s)`.
 
 Pipeline (default `qwen`): each block → `qwen3_worker.py` (stdin JSON
 protocol, `QWEN3_MODE=clone`) → voice-clone (ICL) with no emotion → wav →
@@ -343,7 +346,7 @@ block → resample 22050 Hz → same concat/MP3.
 
 - Qwen3-TTS (default, `--engine qwen`): `Qwen3-TTS-12Hz-1.7B-Base` model dir
   at `~/.hermes/cache/qwen3-tts/model/` (self-contained, 4.5 GB) + ref clips
-  `refA.wav`/`refC.wav` (+ `refA.txt`/`refC.txt` transcripts) in
+  `refA.wav`/`refB.wav` (+ `refA.txt`/`refB.txt` transcripts) in
   `~/.hermes/cache/qwen3-tts/`; GPU via the `qwen3-tts:local` podman image,
   CPU via the `~/.hermes/venvs/qwen3tts/` venv. `ffmpeg` on PATH.
 - CosyVoice3 (`--engine cosy`, emotion variant): code + model + venv under
@@ -353,11 +356,11 @@ block → resample 22050 Hz → same concat/MP3.
   `~/.hermes/cache/cosyvoice/`. NOTE: the repo moved from
   `FunAudioLLM/CosyVoice` to `QwenAudio/CosyVoice`.
 - Piper (fallback `--engine piper`): `piper` in the Hermes venv, voice models
-  in `~/.hermes/cache/piper-voices/` (A `es_ES-davefx-medium.onnx`, C
+  in `~/.hermes/cache/piper-voices/` (A `es_ES-davefx-medium.onnx`, B
   `es_MX-claude-high.onnx`, 22050 Hz).
 - Qwen3-TTS clone (`--engine qwen` / GPU swap): `Qwen3-TTS-12Hz-1.7B-Base`
   model dir at `~/.hermes/cache/qwen3-tts/model/` (self-contained, 7.2 GB)
-  + ref clips `refA.wav`/`refC.wav` (+ `refA.txt`/`refC.txt` transcripts) in
+  + ref clips `refA.wav`/`refB.wav` (+ `refA.txt`/`refB.txt` transcripts) in
   `~/.hermes/cache/qwen3-tts/`. GPU: the `qwen3-tts:local` podman image
   (CUDA 12.4.1 + torch 2.4.1+cu121 + qwen-tts, built from
   `~/.hermes/cache/qwen3-tts/docker-build/`); CPU worker venv
@@ -411,8 +414,9 @@ ffprobe -v error -show_entries format=duration,bit_rate -of default=nw=1 <out.mp
 - 16 kHz voice models (e.g. `es_ES-mls_9972-low`) sound fast/high-pitched in
   a mixed MP3 — the Piper path resamples every block to 22050 Hz to prevent
   this; keep both voices at the same rate regardless.
-- Missing voice C falls back to A with a WARNING (the script never crashes on
-  a missing optional voice); missing A is a hard ERROR.
+- Missing voice B (a legacy "C" is normalized to B) falls back to A with a
+  WARNING (the script never crashes on a missing optional voice); missing A is
+  a hard ERROR.
 - The script text is passed via stdin — never shell-interpolated (Piper: into
   piper; CosyVoice: as JSON lines to the worker).
 - `pkill -f "<worker script>"` can match the calling shell and kill it; use
@@ -427,9 +431,9 @@ ffprobe -v error -show_entries format=duration,bit_rate -of default=nw=1 <out.mp
   are dropped silently by the worker (the 1.7B-Base model has no instruction
   mode). Do not expect tone variation; if a podcast needs per-block emotion,
   use the CosyVoice engine. The same reference-clip loudness rule applies —
-  equalize `refA.wav`/`refC.wav` to −20 LUFS in `~/.hermes/cache/qwen3-tts/`
+  equalize `refA.wav`/`refB.wav` to −20 LUFS in `~/.hermes/cache/qwen3-tts/`
   if one voice comes out quieter (ICL cloning inherits the ref's level).
-  ICL mode also needs the transcripts `refA.txt`/`refC.txt`; without them the
+  ICL mode also needs the transcripts `refA.txt`/`refB.txt`; without them the
   worker degrades to embedding-only cloning (a `warn` line, still works).
 - **Qwen3-TTS worker: the 12 Hz tokenizer does NOT import flash-attn** — only
   the 25 Hz tokenizer does. Use SDPA (GPU) / eager (CPU); there is no
