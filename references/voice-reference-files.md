@@ -30,6 +30,12 @@ The Qwen3-TTS worker clones these WAVs literally: whatever is in the WAV is what
 - Stale transient unit after a failed run: `systemctl --user reset-failed gpu-swap-qwen3-podcast`, remove the fragment under `/run/user/1000/systemd/transient/`, `daemon-reload`, then re-run.
 - Verify after completion: ffprobe duration; curl the published URL `https://jgbarahbot.github.io/iaahoy/podcast.mp3` and compare its md5 with the local build file (flat path — NOT under editions/). The swap log's block counts show which voices were used (e.g. "9 A / 8 B").
 
+## Per-block loudness normalization (assemble)
+- Root cause (measured 2026-12-01): the Qwen3-TTS engine's OUTPUT level is voice-dependent, not reference-level-dependent — even with both refs at -20 LUFS, voice B came out ~4 LUFS quieter than voice A per block. Boosting the reference file does NOT fix it (and a ref near 0 dBFS clips).
+- Fix: `assemble()` in both `make_podcast.py` and `qwen3_podcast.py` normalizes every block WAV to I=-20.0 LUFS / TP=-1.0 dBFS before concatenation (blocks already within ±1 LUFS and TP ≤ -1 are left untouched). Flat `volume=<gain>dB` when headroom allows (lossless); 2-pass DYNAMIC loudnorm otherwise. Do NOT use `loudnorm=linear_mode` — it only exists in ffmpeg ≥ 7.0 and this host's build lacks it (filter fails with "Option not found").
+- If a block lands 1-2 LUFS short after dynamic mode, that is acceptable; do not chain a third pass.
+- Fast re-assembly path: the GPU run keeps per-block WAVs at `build/wavs/wavs/blk_XX.wav` (24 kHz), so you can re-run `assemble()` on existing blocks with a small driver (import the module, call `assemble(wavs, GAP_S, 24000, out_mp3)`) — no TTS re-run, no GPU swap needed — then `publish.py`.
+
 ## Renaming/removing a speaker label (e.g. C → B)
 - Before regenerating, audit EVERY reference to the old label: SPEAKERS dict, counts dict keys (a leftover `counts["C"]` is a runtime KeyError, not caught at parse time), worker scripts, all GPU swap scripts, episode scripts (sed `^C:` → `B:`), and SKILL.md prose.
 - Keep the legacy label parseable (map to the new voice) for backward compatibility with old scripts.
