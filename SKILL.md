@@ -1,6 +1,6 @@
 ---
 name: espanish-podcast
-version: 2.11.0
+version: 2.12.0
 description: "Use when synthesizing a Spanish podcast MP3 from a script."
 author: Jesus Gonzalez-Barahona
 license: MIT
@@ -47,12 +47,12 @@ A: Seguimos con lo segundo...
 
 Rules:
 
-- `A` and `C` are the only valid markers; a block without one defaults to A.
+- `A` and `B` are the valid markers (`C` is a legacy alias that parses as B); a block without one defaults to A.
 - Optional emotion tag between marker and colon: `A [alegre]: ...`
   OR a raw English instruction: `A [Speak cheerfully and loud]: ...`
   (see Emotion section — raw English phrases pass through to
   `instruct2` as-is; unknown Spanish words fall back to neutral).
-- Alternate voices block by block (A, C, A, C...) for a natural conversation.
+- Alternate voices block by block (A, B, A, B...) for a natural conversation.
 - Natural spoken Spanish, present tense — this is speech, not an article.
 - Typical length: 15-25 blocks (about 4-6 minutes at this pace).
 - **Never name the narrator(s) or mention how many voices speak** — just use
@@ -107,7 +107,7 @@ a **SHORT ENGLISH** instruction:
 
 ```text
 A [Speak cheerfully and loud]: Bienvenidos a IA Abierta Hoy...
-C [Speak in a clear and informative tone.]: ...
+B [Speak in a clear and informative tone.]: ...
 A [solemne]: Esto ha sido IA Abierta Hoy.
 ```
 
@@ -160,7 +160,7 @@ A [solemne]: Esto ha sido IA Abierta Hoy.
 - Voices A/B are **cloned from reference clips**
   `~/.hermes/cache/cosyvoice/refA.wav` / `refB.wav` (24 kHz). Current refs:
   A = the user's own voice (12 s, `ref_user.wav`), B = a male reference
-  (8.3 s voice message, the 2026-12-01 upload — it replaced C, the female
+  (voice-message clip; the current 10.3 s recording replaced C, the female
   reference `ref_F2.wav`, re-pointed twice on 2026-10-19; backups:
   `refC.wav.piper-claude.bak`, `refC.wav.ref-F.bak`).
   NEVER point refA/refB at any other clip — the 2026-10-19 bug was exactly
@@ -168,24 +168,24 @@ A [solemne]: Esto ha sido IA Abierta Hoy.
   `--voice-a`
   / `--voice-b` (`--voice-c` kept as a legacy alias; Piper paths) are still
   accepted as the source for regenerating the reference clips.
-- **Reference loudness must be equalized (2026-10-20):** a reference clip's
+- **Reference loudness must be equalized:** a reference clip's
   integrated loudness leaks into the output — a quieter ref makes that
   voice's blocks quieter. On 2026-10-20 A's ref (the user's own voice, a
   low-level 12 s clip, −29 LUFS with a wide 12 dB range) was ~9 dB below C's
   (−20 LUFS), so A's blocks came out −11.6 dB (RMS) below C's (C sounded
   ~3.8× the power of A) — the user heard it as "A is quieter than C". Fix:
   loudness-normalize BOTH refs to the same target (−20 LUFS) with ffmpeg
-  `loudnorm` 2-pass `linear=true`; for a WIDE-range ref (high LRA) add
+  `loudnorm` 2-pass dynamic (never `linear_mode=` — absent in this host's ffmpeg; a flat `volume=<gain>dB` pass is the lossless "linear" equivalent for low-LRA refs); for a WIDE-range ref (high LRA) add
   `acompressor=threshold=-28dB:ratio=4:knee=6dB:attack=5:release=80` BEFORE
-  the 2nd pass or the linear gain is peak-limited (plain 2-pass only reached
+  the 2nd pass or the gain is peak-limited (plain 2-pass only reached
   −23 LUFS on the male clip). Pitch is preserved (autocorrelation F0: A
   102.8, C 181.8 Hz — unchanged after the fix; verify it, don't trust it).
   After the fix a CPU/fp32 A-vs-C sample landed at −18.5 dB vs −13.6 dB
   (gap 4.4 dB, within the normal male/female pitch-energy range). Backups:
   `refA.wav.bak-predyn` / `refC.wav.bak-predyn`; the untouched source clips
   are `ref_user.wav` / `ref_F2.wav`.
-  (2026-12-01: the new refB male clip was loudness-equalized to the same
-  −20 LUFS target — measured I=−20.6 LUFS after 2-pass `linear=true`.)
+  (The current refB male clip is loudness-equalized to the same
+  −20 LUFS target; final I=−20.0 after a dynamic 2-pass plus a flat `volume` top-up.)
 - **CPU cost:** `OMP_NUM_THREADS=4` MANDATORY (the worker sets it itself,
   before importing torch — libgomp reads it at import time; a later
   `torch.set_num_threads` is too late). ~70-107 s per block on i7-12700H
@@ -296,6 +296,8 @@ import flash-attn (only the 25 Hz one does), so there is no flash-attn
 build step. Both modes use the same `qwen3-tts:local` container image and
 the same JSON protocol (`{spk, text, emotion, out}` on stdin; `ok`/`error`
 on stdout).
+
+**Reference-file procedure** — replacing/re-normalizing the ref WAVs, F0 sanity check, regenerating an episode with a new voice, per-block loudness normalization in `assemble()`, and renaming voice labels: see `references/voice-reference-files.md`.
 
 ## Synthesis
 
@@ -421,18 +423,30 @@ ffprobe -v error -show_entries format=duration,bit_rate -of default=nw=1 <out.mp
   piper; CosyVoice: as JSON lines to the worker).
 - `pkill -f "<worker script>"` can match the calling shell and kill it; use
   `pgrep -v` to verify before killing.
-- **If one voice sounds quieter than the other, check the REFERENCE clips
-  first (2026-10-20):** the loudness gap between the two ref clips propagates
-  to the output 1:1. Equalize both refs to the same integrated loudness (−20
-  LUFS, 2-pass `linear=true`, compressor first for wide-range refs — see the
-  reference-loudness note in the Emotion section) and re-synthesize. It took
-  the A↔C output gap from 11.6 dB to 4.4 dB without touching the model.
+- **If one voice sounds quieter than the other, diagnose in two steps:**
+  (1) A loudness gap between the two reference clips propagates to the
+  output — equalize both refs to the same integrated loudness (−20 LUFS,
+  dynamic 2-pass `loudnorm`; a flat `volume=<gain>dB` pass for low-LRA refs;
+  never `linear_mode=`, this host's ffmpeg lacks it; compressor first for
+  wide-range refs — see the reference-loudness note in the Emotion section)
+  and re-synthesize. (2) If the refs are already equal and a gap remains, it
+  is engine/voice-dependent (on Qwen3 the male voice stayed ~4 LUFS lower
+  with both refs at −20 LUFS) — the current drivers' `assemble()` normalizes
+  every block to I=−20 LUFS / TP=−1 dB, which closes it; verify on the
+  per-block WAVs (`build/wavs/wavs/` from a GPU run) rather than re-tuning
+  refs. Step (1) alone took an earlier CosyVoice A↔C gap from 11.6 dB to
+  4.4 dB without touching the model.
 - **Qwen3-TTS (`--engine qwen`) has no emotion channel:** `[emotion]` tags
   are dropped silently by the worker (the 1.7B-Base model has no instruction
   mode). Do not expect tone variation; if a podcast needs per-block emotion,
-  use the CosyVoice engine. The same reference-clip loudness rule applies —
-  equalize `refA.wav`/`refB.wav` to −20 LUFS in `~/.hermes/cache/qwen3-tts/`
-  if one voice comes out quieter (ICL cloning inherits the ref's level).
+  use the CosyVoice engine. Loudness: keep `refA.wav`/`refB.wav` at −20 LUFS
+  in `~/.hermes/cache/qwen3-tts/`, but equalizing the refs alone is NOT
+  sufficient — this engine's output level is voice-dependent (with both refs
+  at −20 LUFS the male voice still came out ~4 LUFS quieter per block). The
+  drivers' `assemble()` closes that residual gap: it normalizes every block
+  WAV to I=−20 LUFS / TP=−1 dB before concatenation, so do not chase it by
+  re-tuning the reference clips. On an old driver, measure the per-block WAVs
+  (a GPU run keeps them at `build/wavs/wavs/`) before touching anything.
   ICL mode also needs the transcripts `refA.txt`/`refB.txt`; without them the
   worker degrades to embedding-only cloning (a `warn` line, still works).
 - **Qwen3-TTS worker: the 12 Hz tokenizer does NOT import flash-attn** — only

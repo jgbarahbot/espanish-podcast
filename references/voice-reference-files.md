@@ -16,7 +16,7 @@ The Qwen3-TTS worker clones these WAVs literally: whatever is in the WAV is what
 
 ## Loudness recipe (target I = -20.0 LUFS)
 - 1st pass: `loudnorm=print_format=summary -f null -` to get I, TP, LRA of the source.
-- 2nd pass: `loudnorm=I=-20:TP=-1.5:LRA=<measured LRA>:measured_I=...:measured_TP=...:measured_LRA=...` — dynamic mode (linear=false) for LRA ≳ 5, linear mode for low LRA.
+- 2nd pass: `loudnorm=I=-20:TP=-1.5:LRA=<measured LRA>:measured_I=...:measured_TP=...:measured_LRA=...` (dynamic mode). Never pass `linear_mode=` — this host's ffmpeg predates 7.0 and fails with "Option not found"; for a low-LRA source with peak headroom, a flat `volume=<gain>dB` pass is the lossless "linear" equivalent.
 - If the 2-pass output settles short of -20.0 (typical with dynamic mode, e.g. lands at -21.9), close the gap with one flat pass: `volume=+<shortfall>dB` to land exactly on -20.0, then re-verify with a print.
 
 ## F0 sanity check
@@ -31,10 +31,17 @@ The Qwen3-TTS worker clones these WAVs literally: whatever is in the WAV is what
 - Verify after completion: ffprobe duration; curl the published URL `https://jgbarahbot.github.io/iaahoy/podcast.mp3` and compare its md5 with the local build file (flat path — NOT under editions/). The swap log's block counts show which voices were used (e.g. "9 A / 8 B").
 
 ## Per-block loudness normalization (assemble)
-- Root cause (measured 2026-12-01): the Qwen3-TTS engine's OUTPUT level is voice-dependent, not reference-level-dependent — even with both refs at -20 LUFS, voice B came out ~4 LUFS quieter than voice A per block. Boosting the reference file does NOT fix it (and a ref near 0 dBFS clips).
+- Root cause (measured on the raw per-block WAVs): the Qwen3-TTS engine's OUTPUT level is voice-dependent, not reference-level-dependent — even with both refs at -20 LUFS, voice B came out ~4 LUFS quieter than voice A per block. Boosting the reference file does NOT fix it (and a ref near 0 dBFS clips).
 - Fix: `assemble()` in both `make_podcast.py` and `qwen3_podcast.py` normalizes every block WAV to I=-20.0 LUFS / TP=-1.0 dBFS before concatenation (blocks already within ±1 LUFS and TP ≤ -1 are left untouched). Flat `volume=<gain>dB` when headroom allows (lossless); 2-pass DYNAMIC loudnorm otherwise. Do NOT use `loudnorm=linear_mode` — it only exists in ffmpeg ≥ 7.0 and this host's build lacks it (filter fails with "Option not found").
 - If a block lands 1-2 LUFS short after dynamic mode, that is acceptable; do not chain a third pass.
 - Fast re-assembly path: the GPU run keeps per-block WAVs at `build/wavs/wavs/blk_XX.wav` (24 kHz), so you can re-run `assemble()` on existing blocks with a small driver (import the module, call `assemble(wavs, GAP_S, 24000, out_mp3)`) — no TTS re-run, no GPU swap needed — then `publish.py`.
+- Verify after assembly: a `loudnorm` print on the final MP3 shows I ≈ -20 / TP ≈ -1 dB, and the A blocks and B blocks sit within ~1 LUFS of each other per block; a large residual gap means the driver is missing the normalization step.
+
+## Speech rate (s/word) between the two voices
+- Measure per-block s/w from the ACTUAL per-block WAVs: ffprobe duration ÷ word count from the script. Do not fit a global k against silence positions in the final mp3 (the 2026-12-01 fit said B was 15% FASTER; the direct per-block measurement said B was ~4-9% SLOWER — the fit was wrong).
+- The engine's output pace follows the reference clip's delivery pace only PARTIALLY. Stretching refB by 4.4% (atempo, pitch preserved) moved B from 0.379 to 0.366 s/word, but run-to-run variance in BOTH voices is ±3-5%, so a single stretch cannot guarantee an exact ratio.
+- Deterministic lever if an exact match is required: apply `atempo=f` (f = measured B/A ratio) to the blocks of the slower voice before assembly (fast re-assembly path, no re-synthesis); the assemble() loudness normalization then restores level.
+- refB was time-stretched 4.4% on 2026-12-01 (current file 9.87 s, was 10.30 s) to bring B's pace to A's; the episode was regenerated with it (B mean 0.366 vs A 0.372 s/word).
 
 ## Renaming/removing a speaker label (e.g. C → B)
 - Before regenerating, audit EVERY reference to the old label: SPEAKERS dict, counts dict keys (a leftover `counts["C"]` is a runtime KeyError, not caught at parse time), worker scripts, all GPU swap scripts, episode scripts (sed `^C:` → `B:`), and SKILL.md prose.
