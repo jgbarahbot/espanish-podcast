@@ -565,8 +565,8 @@ def main():
     counts = {sp: sum(1 for v, _, _ in blocks if v == sp) for sp in SPEAKERS}
     n_emo = sum(1 for _, e, _ in blocks if e)
     n = len(blocks)
-    print("script: %d blocks (%d A, %d C, %d with emotion)"
-          % (n, counts["A"], counts["C"], n_emo))
+    print("script: %d blocks (%d A, %d B, %d with emotion)"
+          % (n, counts["A"], counts["B"], n_emo))
 
     if args.only and not (1 <= args.only[0] <= args.only[1] <= n):
         print("ERROR: --only %d %d out of range (1..%d)" % (args.only[0], args.only[1], n))
