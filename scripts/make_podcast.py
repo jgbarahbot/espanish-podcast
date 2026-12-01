@@ -503,6 +503,60 @@ class QwenSynWorker(QwenWorker):
                 raise SystemExit("ERROR: QwenSyn synthesis failed: %s" % msg["error"])
 
 
+# Per-block loudness normalization (same rationale as qwen3_podcast.py: the
+# TTS engine's output level is voice-dependent, not reference-level-dependent,
+# so every block is normalized to a common target before concatenation).
+NORM_I = -20.0    # target integrated loudness per block (LUFS)
+NORM_TP = -1.0    # true-peak headroom (dBFS)
+NORM_LRA = 11.0   # LRA ceiling for the compressor
+NORM_TOL = 1.0    # blocks within this of target are left untouched
+
+
+def _measure(path):
+    r = subprocess.run([FFMPEG, "-i", path,
+                        "-af", "loudnorm=print_format=json",
+                        "-f", "null", "-"], capture_output=True)
+    if r.returncode != 0:
+        return None
+    m = re.search(r"\{.*\}", r.stderr.decode("utf-8", "replace"), re.S)
+    if not m:
+        return None
+    d = json.loads(m.group(0))
+    return (float(d["input_i"]), float(d["input_tp"]), float(d["input_lra"]))
+
+
+def normalize_block(path, outp, sr):
+    """Loudness-normalize one block WAV to (NORM_I, NORM_TP). Returns the
+    path to use (outp when normalized, path when already in range)."""
+    m = _measure(path)
+    if not m:
+        print("  WARN: block loudness unreadable, using as-is: %s" % path)
+        return path
+    I, TP, LRA = m
+    if abs(I - NORM_I) <= NORM_TOL and TP <= NORM_TP:
+        return path  # already at target — leave the audio untouched
+    gain = NORM_I - I
+    flat = (TP + gain) <= NORM_TP
+    if flat:
+        # exact flat gain: lossless re-encode, no compression coloration
+        filt = "volume=%g dB" % gain
+    else:
+        # 2-pass dynamic loudnorm (compression needed: peak has no headroom)
+        filt = ("loudnorm=I=%g:TP=%g:LRA=%g:measured_I=%g:measured_TP=%g"
+                ":measured_LRA=%g:offset=1:print_format=summary"
+                % (NORM_I, NORM_TP, NORM_LRA, I, TP, LRA))
+    if not _ffmpeg(["-y", "-i", path, "-af", filt, "-acodec", "pcm_s16le",
+                    "-ar", "%d" % sr, "-ac", "1", outp]):
+        print("  WARN: block normalization failed, using as-is: %s" % path)
+        return path
+    m2 = _measure(outp)
+    tag = "flat" if flat else "dynamic"
+    if m2:
+        print("  norm %s: %s I %+.1f -> %s (TP %s)"
+              % (os.path.basename(path), tag, I - NORM_I, m2[0], m2[1]))
+    return outp
+
+
 def assemble(wavs, gap_s, sr, out_mp3):
     tmp = os.path.abspath(out_mp3 + ".build")
     os.makedirs(tmp, exist_ok=True)
@@ -511,10 +565,14 @@ def assemble(wavs, gap_s, sr, out_mp3):
                     "-t", str(gap_s), "-acodec", "pcm_s16le", gap]):
         print("FFMPEG GAP FAILED")
         sys.exit(1)
+    normed = []
+    for k, w in enumerate(wavs, 1):
+        n = os.path.join(tmp, "norm_blk_%02d.wav" % k)
+        normed.append(normalize_block(w, n, sr))
     listfile = os.path.join(tmp, "concat.txt")
     with open(listfile, "w", encoding="utf-8") as f:
         f.write("file '%s'\n" % gap)
-        for w in wavs:
+        for w in normed:
             f.write("file '%s'\n" % w)
     joined = os.path.join(tmp, "joined.wav")
     if not _ffmpeg(["-y", "-f", "concat", "-safe", "0", "-i", listfile,
